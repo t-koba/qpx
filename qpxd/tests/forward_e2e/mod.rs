@@ -176,6 +176,43 @@ impl QpxH3NonWebSocketTunnelEchoHandler {
 }
 
 #[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+async fn echo_h3_datagrams_until_request_fin(
+    req_stream: &mut qpx_h3::RequestStream,
+    datagrams: &mut qpx_h3::StreamDatagrams,
+) -> Result<()> {
+    let mut scratch = bytes::BytesMut::new();
+    loop {
+        let keep_open = timeout(Duration::from_secs(5), async {
+            let event: Result<bool> = tokio::select! {
+                payload = datagrams.receiver.recv() => {
+                    if let Some(payload) = payload {
+                        datagrams
+                            .sender
+                            .send_unprefixed_datagram_with_scratch(payload, &mut scratch)?;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                data = req_stream.recv_data() => {
+                    if data?.is_some() {
+                        Err(anyhow!("unexpected extended CONNECT request data while awaiting close"))
+                    } else {
+                        Ok(false)
+                    }
+                }
+            };
+            event
+        })
+        .await
+        .map_err(|_| anyhow!("timed out waiting for extended CONNECT request close"))??;
+        if !keep_open {
+            return Ok(());
+        }
+    }
+}
+
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
 #[derive(Clone, Default)]
 struct QpxH3ExtendedEchoHandler;
 
@@ -219,23 +256,13 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
             .map_err(|_| anyhow!("timed out waiting for extended CONNECT request data"))??
             .ok_or_else(|| anyhow!("missing extended CONNECT request data"))?;
         req_stream.send_data(chunk).await?;
-        let payload = timeout(Duration::from_secs(5), async {
+        echo_h3_datagrams_until_request_fin(
+            &mut req_stream,
             datagrams
                 .as_mut()
-                .ok_or_else(|| anyhow!("missing downstream datagrams"))?
-                .receiver
-                .recv()
-                .await
-                .ok_or_else(|| anyhow!("missing downstream extended CONNECT datagram"))
-        })
-        .await
-        .map_err(|_| anyhow!("timed out waiting for extended CONNECT datagram"))??;
-        let mut scratch = bytes::BytesMut::new();
-        datagrams
-            .as_mut()
-            .expect("checked above")
-            .sender
-            .send_unprefixed_datagram_with_scratch(payload, &mut scratch)?;
+                .ok_or_else(|| anyhow!("missing downstream datagrams"))?,
+        )
+        .await?;
         req_stream.finish().await
     }
 }

@@ -47,19 +47,8 @@ async fn client_session_survives_idle_critical_streams() -> Result<()> {
         .datagrams
         .as_mut()
         .ok_or_else(|| anyhow!("missing idle-session datagrams"))?;
-    send_test_datagram(datagrams, Bytes::from_static(b"dg"))?;
-    let echoed_datagram = timeout(
-        TEST_TIMEOUT,
-        stream
-            .datagrams
-            .as_mut()
-            .expect("checked above")
-            .receiver
-            .recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for idle-session datagram echo"))?
-    .ok_or_else(|| anyhow!("missing idle-session datagram echo"))?;
+    let echoed_datagram =
+        echo_test_datagram(datagrams, Bytes::from_static(b"dg"), "idle-session").await?;
     assert_eq!(echoed_datagram, Bytes::from_static(b"dg"));
 
     shutdown_extended_stream(stream).await?;
@@ -109,19 +98,8 @@ async fn extended_connect_relays_bytes_and_datagrams() -> Result<()> {
         .datagrams
         .as_mut()
         .ok_or_else(|| anyhow!("missing extended CONNECT datagrams"))?;
-    send_test_datagram(datagrams, Bytes::from_static(b"dg"))?;
-    let echoed_datagram = timeout(
-        TEST_TIMEOUT,
-        stream
-            .datagrams
-            .as_mut()
-            .expect("checked above")
-            .receiver
-            .recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for extended CONNECT datagram echo"))?
-    .ok_or_else(|| anyhow!("missing extended CONNECT datagram echo"))?;
+    let echoed_datagram =
+        echo_test_datagram(datagrams, Bytes::from_static(b"dg"), "extended CONNECT").await?;
     assert_eq!(echoed_datagram, Bytes::from_static(b"dg"));
 
     let driver = stream
@@ -185,22 +163,12 @@ async fn connect_udp_relays_capsules_and_datagrams() -> Result<()> {
         .datagrams
         .as_mut()
         .ok_or_else(|| anyhow!("missing CONNECT-UDP datagrams"))?;
-    send_test_datagram(
+    let echoed_datagram = echo_test_datagram(
         datagrams,
         Bytes::from(connect_udp_payload(b"datagram-payload")),
-    )?;
-    let echoed_datagram = timeout(
-        TEST_TIMEOUT,
-        stream
-            .datagrams
-            .as_mut()
-            .expect("checked above")
-            .receiver
-            .recv(),
+        "CONNECT-UDP",
     )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for CONNECT-UDP datagram echo"))?
-    .ok_or_else(|| anyhow!("missing CONNECT-UDP datagram echo"))?;
+    .await?;
     assert_eq!(
         decode_connect_udp_payload(echoed_datagram.as_ref())?,
         b"datagram-payload"

@@ -1,7 +1,39 @@
 use super::*;
+
 #[cfg(all(feature = "auth-basic", feature = "http3"))]
 use base64::Engine;
 use bytes::Buf;
+
+#[cfg(all(feature = "http3", feature = "tls-rustls", feature = "mitm"))]
+async fn echo_forwarded_h3_datagram(
+    datagrams: &mut qpx_h3::StreamDatagrams,
+    payload: Bytes,
+) -> Result<Bytes> {
+    const RETRY_INTERVAL: Duration = Duration::from_millis(250);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut scratch = bytes::BytesMut::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow!(
+                "timed out waiting for extended CONNECT datagram echo"
+            ));
+        }
+        datagrams
+            .sender
+            .send_unprefixed_datagram_with_scratch(payload.clone(), &mut scratch)?;
+        match timeout(remaining.min(RETRY_INTERVAL), datagrams.receiver.recv()).await {
+            Ok(Some(echo)) => return Ok(echo),
+            Ok(None) => return Err(anyhow!("missing extended CONNECT datagram echo")),
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                return Err(anyhow!(
+                    "timed out waiting for extended CONNECT datagram echo"
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+}
 
 #[cfg(feature = "http3")]
 fn forward_h3_edge_config(tcp_port: u16, udp_port: u16, state_dir_yaml: &str) -> String {
@@ -943,27 +975,14 @@ runtime:
         .ok_or_else(|| anyhow!("missing extended CONNECT echo"))?;
     assert_eq!(echoed, Bytes::from_static(b"ping"));
 
-    stream
-        .datagrams
-        .as_mut()
-        .ok_or_else(|| anyhow!("missing extended CONNECT datagrams"))?
-        .sender
-        .send_unprefixed_datagram_with_scratch(
-            Bytes::from_static(b"dg"),
-            &mut bytes::BytesMut::new(),
-        )?;
-    let echoed_datagram = timeout(
-        Duration::from_secs(5),
+    let echoed_datagram = echo_forwarded_h3_datagram(
         stream
             .datagrams
             .as_mut()
-            .expect("checked above")
-            .receiver
-            .recv(),
+            .ok_or_else(|| anyhow!("missing extended CONNECT datagrams"))?,
+        Bytes::from_static(b"dg"),
     )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for extended CONNECT datagram echo"))?
-    .ok_or_else(|| anyhow!("missing extended CONNECT datagram echo"))?;
+    .await?;
     assert_eq!(echoed_datagram, Bytes::from_static(b"dg"));
 
     shutdown_qpx_extended_stream(stream).await?;

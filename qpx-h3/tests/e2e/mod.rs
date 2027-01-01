@@ -39,6 +39,70 @@ fn send_test_datagram(datagrams: &mut StreamDatagrams, payload: Bytes) -> H3Resu
         .send_prefixed_datagram(framed.freeze(), payload_len)
 }
 
+const DATAGRAM_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
+async fn echo_test_datagram(
+    datagrams: &mut StreamDatagrams,
+    payload: Bytes,
+    label: &str,
+) -> Result<Bytes> {
+    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow!("timed out waiting for {label} datagram echo"));
+        }
+        send_test_datagram(datagrams, payload.clone())?;
+        match timeout(
+            remaining.min(DATAGRAM_RETRY_INTERVAL),
+            datagrams.receiver.recv(),
+        )
+        .await
+        {
+            Ok(Some(echo)) => return Ok(echo),
+            Ok(None) => return Err(anyhow!("missing {label} datagram echo")),
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                return Err(anyhow!("timed out waiting for {label} datagram echo"));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+async fn echo_datagrams_until_request_fin(
+    req_stream: &mut RequestStream,
+    datagrams: &mut StreamDatagrams,
+    label: &str,
+) -> H3Result<()> {
+    loop {
+        let keep_open = timeout(TEST_TIMEOUT, async {
+            let event: H3Result<bool> = tokio::select! {
+                payload = datagrams.receiver.recv() => {
+                    if let Some(payload) = payload {
+                        send_test_datagram(datagrams, payload)?;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                data = req_stream.recv_data() => {
+                    if data?.is_some() {
+                        Err(anyhow!("unexpected request data while awaiting {label} close").into())
+                    } else {
+                        Ok(false)
+                    }
+                }
+            };
+            event
+        })
+        .await
+        .map_err(|_| anyhow!("timed out waiting for {label} close"))??;
+        if !keep_open {
+            return Ok(());
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 struct ExtendedEchoHandler;
 
@@ -88,18 +152,14 @@ impl RequestHandler for ExtendedEchoHandler {
             .map_err(|_| anyhow!("timed out waiting for extended CONNECT request data"))??
             .ok_or_else(|| anyhow!("missing extended CONNECT request data"))?;
         req_stream.send_data(chunk).await?;
-        let payload = timeout(TEST_TIMEOUT, async {
+        echo_datagrams_until_request_fin(
+            &mut req_stream,
             datagrams
                 .as_mut()
-                .ok_or_else(|| anyhow!("missing downstream datagrams"))?
-                .receiver
-                .recv()
-                .await
-                .ok_or_else(|| anyhow!("missing downstream extended CONNECT datagram"))
-        })
-        .await
-        .map_err(|_| anyhow!("timed out waiting for extended CONNECT datagram"))??;
-        send_test_datagram(datagrams.as_mut().expect("checked above"), payload)?;
+                .ok_or_else(|| anyhow!("missing downstream datagrams"))?,
+            "extended CONNECT",
+        )
+        .await?;
         req_stream.finish().await
     }
 }
@@ -143,18 +203,14 @@ impl RequestHandler for ConnectUdpEchoHandler {
             .map_err(|_| anyhow!("timed out waiting for CONNECT-UDP capsule"))??
             .ok_or_else(|| anyhow!("missing CONNECT-UDP capsule"))?;
         req_stream.send_data(capsule).await?;
-        let payload = timeout(TEST_TIMEOUT, async {
+        echo_datagrams_until_request_fin(
+            &mut req_stream,
             datagrams
                 .as_mut()
-                .ok_or_else(|| anyhow!("missing CONNECT-UDP datagrams"))?
-                .receiver
-                .recv()
-                .await
-                .ok_or_else(|| anyhow!("missing CONNECT-UDP datagram payload"))
-        })
-        .await
-        .map_err(|_| anyhow!("timed out waiting for CONNECT-UDP datagram"))??;
-        send_test_datagram(datagrams.as_mut().expect("checked above"), payload)?;
+                .ok_or_else(|| anyhow!("missing CONNECT-UDP datagrams"))?,
+            "CONNECT-UDP",
+        )
+        .await?;
         req_stream.finish().await
     }
 }
