@@ -4,6 +4,7 @@
 - HTTP/1, HTTP/2, and HTTP/3 streaming and tunnels handle trailers, cancellation, early responses, and incomplete bodies more reliably. Configurable body drains, idle deadlines, and connection limits keep relays bounded.
 - HTTP/3 uses qpx's stack for both listeners and upstreams, with DNS HTTPS/SVCB discovery, age-correct Alt-Svc lifetimes, and HTTP/3 health checks. Requests use protocol initial peer settings while SETTINGS is in flight, avoiding stalls from cross-stream delivery order. It supports CONNECT-UDP/MASQUE, CONNECT-IP, extended CONNECT, and optional draft-18 CONNECT-TCP. QPACK encoder instructions remain correctly framed when split across transport reads. The 128 KiB field-section limit is configurable; pinned and guarded requests remain bound to validated addresses.
 - Transparent UDP and HTTP/3 datagrams isolate flow errors. UDP upgrades cancel pending packet work rather than replaying it, and queue-full drops are reported separately from policy blocks.
+- Set-Cookie hardening follows RFC 10025 Domain normalization: it accepts one legacy leading dot but rejects malformed labels rather than broadening cookie scope. Browser cookie storage and session authority remain outside qpx.
 
 ## Caching, routing, and TLS
 

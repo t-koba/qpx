@@ -21,6 +21,30 @@ fn set_cookie_round_trips_security_attributes() {
 }
 
 #[test]
+fn set_cookie_domain_strips_only_one_legacy_leading_dot() {
+    let cookie = SetCookie::parse("sid=abc; Domain=.Example.COM").unwrap();
+    assert_eq!(cookie.domain.as_deref(), Some("example.com"));
+    assert_eq!(cookie.serialize().unwrap(), "sid=abc; Domain=example.com");
+
+    for domain in [
+        "..example.com",
+        "example..com",
+        "-example.com",
+        "example-.com",
+        "example.com.",
+    ] {
+        assert!(
+            SetCookie::parse(&format!("sid=abc; Domain={domain}")).is_err(),
+            "accepted malformed Domain={domain}"
+        );
+    }
+
+    let mut cookie = SetCookie::parse("sid=abc; Domain=example.com").unwrap();
+    cookie.domain = Some("..example.com".to_string());
+    assert!(cookie.serialize().is_err());
+}
+
+#[test]
 fn rejects_unsafe_cookie_prefix_configuration() {
     assert!(SetCookie::parse("__Host-session=abc; Path=/").is_err());
     assert!(SetCookie::parse("sid=abc; SameSite=None").is_err());

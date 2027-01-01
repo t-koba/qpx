@@ -1,4 +1,4 @@
-//! RFC 6265 Cookie and Set-Cookie parsing, validation, and security policy enforcement.
+//! Server/intermediary Cookie and Set-Cookie parsing and response-policy hardening aligned with RFC 10025.
 use anyhow::{Result, anyhow};
 #[cfg(test)]
 use http::HeaderMap;
@@ -7,7 +7,7 @@ use qpx_core::http_message::{OrdinaryHeaderMut, OrdinaryHeaderName};
 use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// RFC 6265bis `SameSite` attribute values.
+/// RFC 10025 `SameSite` response-attribute values.
 pub enum SameSite {
     /// Send the cookie only for same-site requests.
     Strict,
@@ -182,17 +182,8 @@ impl SetCookie {
                     cookie.max_age = Some(require_attribute_value(name, value)?.parse()?);
                 }
                 "domain" => {
-                    let domain = require_attribute_value(name, value)?
-                        .trim_start_matches('.')
-                        .to_ascii_lowercase();
-                    if domain.is_empty()
-                        || domain.bytes().any(|byte| {
-                            !(byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
-                        })
-                    {
-                        return Err(anyhow!("invalid Domain attribute"));
-                    }
-                    cookie.domain = Some(domain);
+                    let domain = require_attribute_value(name, value)?;
+                    cookie.domain = Some(normalize_cookie_domain(domain)?);
                 }
                 "path" => {
                     let path = require_attribute_value(name, value)?;
@@ -236,6 +227,9 @@ impl SetCookie {
     pub fn validate(&self) -> Result<()> {
         validate_cookie_name(&self.name)?;
         validate_cookie_value(&self.value)?;
+        if let Some(domain) = self.domain.as_deref() {
+            validate_cookie_domain(domain)?;
+        }
         if self.name.starts_with("__Secure-") && !self.secure {
             return Err(anyhow!("__Secure- cookies require Secure"));
         }
@@ -311,6 +305,39 @@ impl SetCookie {
         }
         Ok(output)
     }
+}
+
+// RFC 1034 domain-name limits used by RFC 10025's subdomain grammar.
+const MAX_DOMAIN_NAME_BYTES: usize = 253;
+const MAX_DOMAIN_LABEL_BYTES: usize = 63;
+
+fn normalize_cookie_domain(value: &str) -> Result<String> {
+    // RFC 10025's user-agent processing ignores one legacy leading dot.
+    let domain = value
+        .strip_prefix('.')
+        .unwrap_or(value)
+        .to_ascii_lowercase();
+    validate_cookie_domain(&domain)?;
+    Ok(domain)
+}
+
+fn validate_cookie_domain(domain: &str) -> Result<()> {
+    let valid = !domain.is_empty()
+        && domain.len() <= MAX_DOMAIN_NAME_BYTES
+        && domain.split('.').all(|label| {
+            let bytes = label.as_bytes();
+            !bytes.is_empty()
+                && bytes.len() <= MAX_DOMAIN_LABEL_BYTES
+                && bytes
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'-')
+                && bytes[0].is_ascii_alphanumeric()
+                && bytes[bytes.len() - 1].is_ascii_alphanumeric()
+        });
+    if !valid {
+        return Err(anyhow!("invalid Domain attribute"));
+    }
+    Ok(())
 }
 
 fn validate_extension_attribute(name: &str, value: Option<&str>) -> Result<()> {
