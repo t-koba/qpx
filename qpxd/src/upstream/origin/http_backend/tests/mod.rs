@@ -322,6 +322,7 @@ async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recordi
         &OriginEndpoint::direct("https://example.test"),
         None,
         Some(started),
+        std::time::Duration::from_secs(2),
         || {
             assert!(
                 !invoked.load(Ordering::SeqCst),
@@ -329,7 +330,8 @@ async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recordi
             );
             head_time_ms
         },
-        async |_headers| {
+        async |_headers, response_delay| {
+            assert_eq!(response_delay, std::time::Duration::from_secs(2));
             invoked.store(true, Ordering::SeqCst);
             tokio::task::yield_now().await;
         },
@@ -360,8 +362,9 @@ async fn complete_http_response_samples_receipt_before_alt_svc_and_gates_recordi
             &origin,
             trust,
             Some(started),
+            std::time::Duration::ZERO,
             || head_time_ms,
-            async |_headers| {
+            async |_headers, _response_delay| {
                 invoked.store(true, Ordering::SeqCst);
             },
         )

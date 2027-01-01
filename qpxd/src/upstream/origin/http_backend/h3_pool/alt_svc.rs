@@ -86,6 +86,7 @@ pub(in crate::upstream::origin::http_backend) async fn cached_alt_svc_h3_endpoin
 pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
     origin: &OriginEndpoint,
     headers: &impl OrdinaryHeaderMut,
+    response_delay: Duration,
 ) {
     let Ok(alt_svc) = OrdinaryHeaderName::try_from("alt-svc") else {
         return;
@@ -93,11 +94,9 @@ pub(in crate::upstream::origin::http_backend) async fn record_h3_alt_svc(
     let Ok(Some(key)) = alt_svc_cache_key(origin) else {
         return;
     };
-    // ma counts from response generation (RFC7838 section 3.1), not receipt.
-    // The Alt-Svc layer sees only the network response, so response delay and
-    // resident time are treated as zero and current age is max(Age, apparent
-    // age from Date), consistent with RFC9111 age semantics.
-    let response_age = alt_svc_response_age(headers);
+    // ma counts from response generation (RFC 7838 §3.1). Apply corrected
+    // received age at the response head, including the measured response delay.
+    let response_age = alt_svc_response_age(headers, response_delay);
     let mut advertised = false;
     let mut selected = None;
     for value in headers
@@ -265,7 +264,10 @@ fn parse_alternative(member: &str) -> Option<(&str, Option<String>, u16, Duratio
     Some((protocol, host, port, age))
 }
 
-pub(super) fn alt_svc_response_age(headers: &impl OrdinaryHeaderMut) -> Duration {
+pub(super) fn alt_svc_response_age(
+    headers: &impl OrdinaryHeaderMut,
+    response_delay: Duration,
+) -> Duration {
     let (Ok(age), Ok(date)) = (
         OrdinaryHeaderName::try_from(http::header::AGE),
         OrdinaryHeaderName::try_from(http::header::DATE),
@@ -285,7 +287,7 @@ pub(super) fn alt_svc_response_age(headers: &impl OrdinaryHeaderMut) -> Duration
         .filter_map(|date| SystemTime::now().duration_since(date).ok())
         .max()
         .unwrap_or(Duration::ZERO);
-    age_value.max(apparent_age)
+    apparent_age.max(age_value.saturating_add(response_delay))
 }
 
 pub(super) fn alt_svc_effective_remaining(

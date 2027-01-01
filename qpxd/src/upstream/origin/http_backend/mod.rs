@@ -185,6 +185,8 @@ pub(crate) async fn proxy_http_with_interim_timeout(
     trust: Option<&CompiledUpstreamTlsTrust>,
     options: HttpOriginOptions<'_>,
 ) -> Result<(Http1ResponseWithInterim, Option<CacheResponseReceipt>)> {
+    // Bound Alt-Svc freshness by the time spent establishing the origin response.
+    let response_delay_started = Instant::now();
     let scheme = origin_scheme(origin)?;
     let proxied = match scheme {
         OriginScheme::Http | OriginScheme::Ws => {
@@ -210,17 +212,19 @@ pub(crate) async fn proxy_http_with_interim_timeout(
             proxy_ipc_with_interim(pools, req, origin, proxy_name).await
         }
     }?;
+    let response_delay = response_delay_started.elapsed();
     Ok(complete_http_response(
         proxied,
         origin,
         trust,
         options.cache_started,
+        response_delay,
         qpx_http::now_millis,
-        async |headers| {
+        async |headers, response_delay| {
             #[cfg(feature = "http3")]
-            h3_pool::record_h3_alt_svc(origin, headers).await;
+            h3_pool::record_h3_alt_svc(origin, headers, response_delay).await;
             #[cfg(not(feature = "http3"))]
-            let _ = headers;
+            let _ = (headers, response_delay);
         },
     )
     .await)
@@ -231,8 +235,9 @@ pub(crate) async fn complete_http_response(
     origin: &OriginEndpoint,
     trust: Option<&CompiledUpstreamTlsTrust>,
     cache_started: Option<Instant>,
+    response_delay: Duration,
     now_millis: impl FnOnce() -> u64,
-    record_h3_alt_svc: impl AsyncFnOnce(&Headers),
+    record_h3_alt_svc: impl AsyncFnOnce(&Headers, Duration),
 ) -> (Http1ResponseWithInterim, Option<CacheResponseReceipt>) {
     // Sample both clocks at the response head, before local work such as Alt-Svc recording.
     let receipt =
@@ -250,7 +255,7 @@ pub(crate) async fn complete_http_response(
         && proxied.response.status() != http::StatusCode::MISDIRECTED_REQUEST
     {
         // Both automatic H3 and verified HTTPS responses can advertise or withdraw Alt-Svc.
-        record_h3_alt_svc(proxied.response.headers()).await;
+        record_h3_alt_svc(proxied.response.headers(), response_delay).await;
     }
     (proxied, receipt)
 }

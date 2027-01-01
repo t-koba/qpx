@@ -1,7 +1,8 @@
 use crate::upstream::origin::OriginEndpoint;
 use crate::upstream::origin::http_backend::h3_pool::alt_svc::{
     MAX_H3_ALT_SVC_MAX_AGE, alt_svc_effective_remaining, alt_svc_response_age,
-    cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint, record_h3_alt_svc,
+    cached_alt_svc_h3_endpoint, forget_alt_svc_h3_endpoint,
+    record_h3_alt_svc as record_h3_alt_svc_with_response_delay,
 };
 use crate::upstream::origin::http_backend::h3_pool::*;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -158,6 +159,10 @@ fn alt_svc_h3_auto_upgrade_only_uses_definitely_empty_safe_requests() {
 
 fn alt_svc_test_origin(suffix: &str) -> OriginEndpoint {
     OriginEndpoint::direct(format!("https://alt-svc-{suffix}.example:443"))
+}
+
+async fn record_h3_alt_svc(origin: &OriginEndpoint, headers: &http::HeaderMap) {
+    record_h3_alt_svc_with_response_delay(origin, headers, std::time::Duration::ZERO).await;
 }
 
 fn alt_svc_headers(values: &[&str]) -> http::HeaderMap {
@@ -358,15 +363,25 @@ fn alt_svc_age_accounting_declines_expired_advertisements() {
 fn alt_svc_response_age_prefers_age_header_then_date() {
     use std::time::{Duration, SystemTime};
     let mut headers = http::HeaderMap::new();
-    assert_eq!(alt_svc_response_age(&headers), Duration::ZERO);
+    assert_eq!(
+        alt_svc_response_age(&headers, Duration::ZERO),
+        Duration::ZERO
+    );
 
     headers.insert(http::header::AGE, "30".parse().expect("age"));
-    assert_eq!(alt_svc_response_age(&headers), Duration::from_secs(30));
+    assert_eq!(
+        alt_svc_response_age(&headers, Duration::ZERO),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        alt_svc_response_age(&headers, Duration::from_secs(5)),
+        Duration::from_secs(35),
+    );
 
     // Malformed Age is ignored.
     let mut bad = http::HeaderMap::new();
     bad.insert(http::header::AGE, "not-a-number".parse().expect("bad age"));
-    assert_eq!(alt_svc_response_age(&bad), Duration::ZERO);
+    assert_eq!(alt_svc_response_age(&bad, Duration::ZERO), Duration::ZERO);
 
     // Fresh Date carries only resident-time noise.
     let mut fresh = http::HeaderMap::new();
@@ -376,7 +391,7 @@ fn alt_svc_response_age_prefers_age_header_then_date() {
             .parse()
             .expect("date"),
     );
-    assert!(alt_svc_response_age(&fresh) < Duration::from_secs(5));
+    assert!(alt_svc_response_age(&fresh, Duration::ZERO) < Duration::from_secs(5));
 
     // Old Date without Age still ages the response.
     let mut old = http::HeaderMap::new();
@@ -386,7 +401,9 @@ fn alt_svc_response_age_prefers_age_header_then_date() {
             .parse()
             .expect("old date"),
     );
-    assert!(alt_svc_response_age(&old) >= Duration::from_secs(119));
+    let old_age = alt_svc_response_age(&old, Duration::ZERO);
+    assert!(old_age >= Duration::from_secs(119));
+    assert!(alt_svc_response_age(&old, Duration::from_secs(5)) < old_age + Duration::from_secs(5));
 
     // Age wins when both are present and larger.
     let mut both = http::HeaderMap::new();
@@ -397,7 +414,14 @@ fn alt_svc_response_age_prefers_age_header_then_date() {
             .parse()
             .expect("date"),
     );
-    assert_eq!(alt_svc_response_age(&both), Duration::from_secs(90));
+    assert_eq!(
+        alt_svc_response_age(&both, Duration::ZERO),
+        Duration::from_secs(90)
+    );
+    assert_eq!(
+        alt_svc_response_age(&both, Duration::from_secs(5)),
+        Duration::from_secs(95),
+    );
 }
 
 fn alt_svc_headers_with_age(
@@ -413,6 +437,17 @@ fn alt_svc_headers_with_age(
         headers.insert(http::header::DATE, date.parse().expect("date"));
     }
     headers
+}
+
+#[tokio::test(start_paused = true)]
+async fn alt_svc_response_delay_reduces_advertised_freshness() {
+    use std::time::Duration;
+    let origin = alt_svc_test_origin("response-delay-expiry");
+    let headers = alt_svc_headers_with_age(r#"h3=":8443"; ma=60"#, Some("30"), None);
+
+    // RFC 9111 age accounting compares apparent age with Age plus response delay.
+    record_h3_alt_svc_with_response_delay(&origin, &headers, Duration::from_secs(30)).await;
+    assert!(cached_alt_svc_h3_endpoint(&origin).await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -793,7 +828,7 @@ mod e2e {
         let origin_name = origin.tls_server_name()?;
         let (connect_host, connect_port) = direct.connect_parts(443)?;
         let advertisement = format!(r#"h3="{connect_host}:{connect_port}"; ma=60"#);
-        record_h3_alt_svc(&origin, &super::alt_svc_headers(&[advertisement.as_str()])).await;
+        super::record_h3_alt_svc(&origin, &super::alt_svc_headers(&[advertisement.as_str()])).await;
         let discovered = cached_alt_svc_h3_endpoint(&origin)
             .await?
             .expect("cross-host alternative is cached");
