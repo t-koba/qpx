@@ -5,8 +5,8 @@ use super::helpers::{
 use super::{ConnectionInfo, Protocol, Request, RequestHandler, Settings};
 use crate::H3Result as Result;
 use crate::protocol::{
-    ActivePriorityGuard, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR, H3_MISSING_SETTINGS,
-    H3_REQUEST_INCOMPLETE, H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
+    ActivePriorityGuard, FRAME_HEADERS, H3_FRAME_ERROR, H3_MESSAGE_ERROR, H3_REQUEST_INCOMPLETE,
+    H3_SETTINGS_ERROR, PeerControlState, PeerSettings, PriorityUpdates,
     SETTING_ENABLE_CONNECT_PROTOCOL, SETTING_H3_DATAGRAM, SETTING_MAX_FIELD_SECTION_SIZE,
     SETTING_QPACK_MAX_BLOCKED_STREAMS, SETTING_QPACK_MAX_TABLE_CAPACITY, StreamPriority,
     close_quic_connection, parse_priority_fields,
@@ -84,7 +84,7 @@ pub(super) struct AdmittedRequest {
     pub(super) decoded: DecodedRequestHead,
     pub(super) priority: StreamPriority,
     pub(super) priority_guard: ActivePriorityGuard,
-    pub(super) peer_settings: PeerSettings,
+    pub(super) peer_settings: Option<PeerSettings>,
     pub(super) stream_id: u64,
     pub(super) seq: u64,
 }
@@ -215,15 +215,6 @@ pub(super) async fn decode_request_for_admission(
             return Ok(DecodeOutcome::Complete);
         }
     };
-    let peer_settings =
-        match timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings()).await {
-            Ok(settings) => settings,
-            Err(_) => {
-                ensure_processing_permit!();
-                abort_stream_with_code(&mut send, &mut recv, H3_MISSING_SETTINGS).await?;
-                return Ok(DecodeOutcome::Complete);
-            }
-        };
     let stream_id: u64 = send.id().into();
 
     let mut decoded = match ctx
@@ -250,6 +241,26 @@ pub(super) async fn decode_request_for_admission(
         .control
         .register_server_request(stream_id, parse_priority_fields(decoded.request.headers()));
     decoded.request.extensions_mut().insert(priority);
+
+    // RFC 9114 §7.2.4.2 defines initial values so ordinary requests need not
+    // wait for the peer's SETTINGS stream. Datagram CONNECT additionally
+    // needs the peer's explicit H3_DATAGRAM capability before admission.
+    let needs_peer_datagram = decoded.request.method() == http::Method::CONNECT
+        && decoded.protocol.as_deref().is_some_and(|protocol| {
+            matches!(
+                parse_protocol(protocol),
+                Protocol::ConnectUdp | Protocol::ConnectIp
+            )
+        });
+    let peer_settings = match ctx.control.settings_snapshot().await {
+        Some(settings) => Some(settings),
+        None if needs_peer_datagram => Some(
+            timeout(ctx.settings.read_timeout, ctx.control.wait_for_settings())
+                .await
+                .unwrap_or_default(),
+        ),
+        None => None,
+    };
 
     Ok(DecodeOutcome::Admit(Box::new(AdmittedRequest {
         send,
@@ -284,6 +295,7 @@ pub(super) async fn dispatch_admitted_request<H: RequestHandler>(
     } = admitted;
 
     let protocol = decoded.protocol.as_deref().map(parse_protocol);
+    let peer_settings = peer_settings.unwrap_or_default();
     if decoded.request.method() == http::Method::CONNECT
         && let Some(protocol) = protocol.as_ref()
     {

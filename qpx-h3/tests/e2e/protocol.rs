@@ -221,6 +221,40 @@ async fn idle_critical_streams_survive_request_read_timeout() -> Result<()> {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn request_uses_initial_peer_settings_before_delayed_settings() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(HeadOnlyHandler {
+        read_timeout: TEST_TIMEOUT,
+    })
+    .await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+
+    // Open the control stream first, but hold its SETTINGS frame to model
+    // cross-stream delivery delay. RFC 9114 requires using initial values
+    // while peer settings are not yet available.
+    let mut control = connection.open_uni().await?;
+    control.write_all(&[0]).await?;
+    open_client_qpack_streams(&connection).await?;
+
+    let (mut send, mut recv) = connection.open_bi().await?;
+    let headers = build_head_request_headers(&format!("localhost:{}", addr.port()));
+    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+    send.finish()?;
+
+    let (frame_type, _) = read_frame_raw(&mut recv, "response before peer SETTINGS").await?;
+    assert_eq!(frame_type, FRAME_HEADERS);
+
+    write_frame_raw(&mut control, FRAME_SETTINGS, &[]).await?;
+    tokio::spawn(async move {
+        let _control = control;
+        std::future::pending::<()>().await;
+    });
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn unknown_frame_before_request_headers_is_ignored() -> Result<()> {
     let (addr, client_config, server_task) = start_server(HeadOnlyHandler {
         read_timeout: TEST_TIMEOUT,
