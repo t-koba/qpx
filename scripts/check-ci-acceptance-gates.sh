@@ -70,6 +70,43 @@ require_step_value() {
   check_step_value require "$@"
 }
 
+require_performance_correctness_gate() {
+  python3 - .github/workflows/ci.yml <<'PY'
+from pathlib import Path
+import re
+import sys
+
+text = Path(sys.argv[1]).read_text(encoding="utf-8")
+expected = {
+    "perf_audit_qpx": {"fmt", "audit", "http_rfc_all_features"},
+    "perf_audit_proxy": {
+        "fmt", "audit", "http_rfc_all_features",
+        "perf_previous_release_binary", "perf_current_qpxd_binary",
+    },
+    "perf_audit_protocol": {
+        "fmt", "audit", "http_rfc_all_features",
+        "perf_previous_release_binary", "perf_current_qpxd_binary",
+    },
+}
+for job, required in expected.items():
+    match = re.search(
+        rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:|\Z)",
+        text,
+    )
+    if not match:
+        raise SystemExit(f"ci.yml: missing performance job {job}")
+    needs = re.search(r"(?m)^    needs:\n((?:^      - [A-Za-z0-9_-]+\n)+)", match.group(1))
+    if not needs:
+        raise SystemExit(f"ci.yml: {job} has no needs gate")
+    dependencies = set(re.findall(r"(?m)^      - ([A-Za-z0-9_-]+)$", needs.group(1)))
+    missing = required - dependencies
+    if missing:
+        raise SystemExit(f"ci.yml: {job} is missing needs: {', '.join(sorted(missing))}")
+    if "build_test" in dependencies:
+        raise SystemExit(f"ci.yml: {job} must not wait for the full platform matrix")
+PY
+}
+
 require_json_number_at_least() {
   local file="$1"
   local path="$2"
@@ -252,6 +289,7 @@ require .github/workflows/ci.yml 'cargo test -p qpxd --release --test advanced_t
 require .github/workflows/ci.yml 'continue-on-error: true'
 require .github/workflows/ci.yml 'actions/upload-artifact@v7'
 require .github/workflows/ci.yml '- perf_audit_qpx'
+require_performance_correctness_gate
 require perf/http2-performance-objectives.json '"shared_competitive": "report_only"'
 require perf/origin-cache-performance-objectives.json '"shared_competitive": "report_only"'
 require perf/proxy-performance-objectives.json '"shared_competitive": "report_only"'

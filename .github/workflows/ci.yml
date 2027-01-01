@@ -409,12 +409,18 @@ jobs:
           fi
           bash ./scripts/h3-interop/external-client.sh "${{ matrix.client }}"
 
+  # Gate measurements on formatting, dependency policy, and single-platform
+  # all-feature tests/clippy. Run those checks with binary preparation in
+  # parallel, without waiting for the cross-platform test matrix.
   # Perf audits retain three independent measurement jobs. The two comparison
   # jobs share one build of their pinned previous-release binary; each current
-  # qpxd layout and every compared bench/enforcement pair stays on its own
-  # measurement VM. Independent qpx-only measurements form the third job.
+  # qpxd layout and every compared bench/enforcement pair stays on its own VM.
   perf_audit_qpx:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
+    needs:
+      - fmt
+      - audit
+      - http_rfc_all_features
     name: perf audit (qpx-only)
     runs-on: ubuntu-latest
     steps:
@@ -738,6 +744,9 @@ jobs:
   perf_audit_proxy:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     needs:
+      - fmt
+      - audit
+      - http_rfc_all_features
       - perf_previous_release_binary
       - perf_current_qpxd_binary
     name: perf audit (proxy comparison)
@@ -882,6 +891,9 @@ jobs:
   perf_audit_protocol:
     if: github.event_name != 'workflow_dispatch' || inputs.release_target_preflight_only != true
     needs:
+      - fmt
+      - audit
+      - http_rfc_all_features
       - perf_previous_release_binary
       - perf_current_qpxd_binary
     name: perf audit (protocol comparison)
