@@ -6,8 +6,8 @@ use std::net::SocketAddr;
 use tokio::net::{ToSocketAddrs, lookup_host};
 use tokio::time::{Instant, timeout_at};
 
-/// Race through peer SETTINGS, not just QUIC. A stalled control stream on
-/// the first address must not prevent another address serving the request.
+/// Race extended-CONNECT sessions through peer SETTINGS as well as QUIC.
+/// Ordinary requests can use HTTP/3's initial values before peer SETTINGS.
 pub(crate) async fn dial_h3_session(
     pinned: Option<&[SocketAddr]>,
     authority: impl ToSocketAddrs,

@@ -74,7 +74,6 @@ struct ClientSessionInner {
     settings: Settings,
     qpack: QpackConnection,
     control_state: PeerControlState,
-    peer_settings: PeerSettings,
     datagram_dispatch: Option<Arc<DatagramDispatch>>,
     inflight_streams: Arc<AtomicUsize>,
     stream_available: Arc<Notify>,
@@ -223,22 +222,15 @@ impl ClientSessionInner {
             true,
         );
         connection_use.set_abort_handles(&driver, datagram_task.as_ref());
-        let peer_settings = tokio::select! {
-            biased;
-            err = connection.closed() => return Err(err.into()),
-            settings = control_state.wait_for_settings() => settings,
-            _ = tokio::time::sleep(timeout_dur) => return fail_client_setup(
-                &connection,
-                anyhow!("timed out waiting for peer HTTP/3 SETTINGS"),
-            ),
-        };
+        if settings.enable_extended_connect {
+            wait_for_peer_settings(&connection, &control_state, timeout_dur).await?;
+        }
         Ok(Self {
             endpoint,
             connection,
             settings,
             qpack,
             control_state,
-            peer_settings,
             datagram_dispatch,
             inflight_streams: Arc::new(AtomicUsize::new(0)),
             stream_available: Arc::new(Notify::new()),
@@ -250,8 +242,26 @@ impl ClientSessionInner {
     }
 }
 
+async fn wait_for_peer_settings(
+    connection: &quinn::Connection,
+    control_state: &PeerControlState,
+    timeout_dur: Duration,
+) -> Result<PeerSettings> {
+    tokio::select! {
+        biased;
+        err = connection.closed() => Err(err.into()),
+        settings = control_state.wait_for_settings() => Ok(settings),
+        _ = tokio::time::sleep(timeout_dur) => fail_client_setup(
+            connection,
+            anyhow!("timed out waiting for peer HTTP/3 SETTINGS"),
+        ),
+    }
+}
+
 impl ClientSession {
     /// Creates a reusable HTTP/3 client session on an existing QUIC connection.
+    /// Ordinary requests can start with HTTP/3's initial values before peer SETTINGS;
+    /// sessions configured for extended CONNECT wait for SETTINGS during setup.
     pub async fn new(
         endpoint: quinn::Endpoint,
         connection: quinn::Connection,
@@ -432,12 +442,21 @@ async fn open_extended_connect_on_session(
     timeout_dur: Duration,
     session_stream_use: ClientSessionStreamUse,
 ) -> Result<ExtendedConnectStream> {
-    validate_peer_settings_for_protocol(&inner.peer_settings, protocol.as_ref())?;
+    let peer_settings = if protocol.is_some() {
+        wait_for_peer_settings(&inner.connection, &inner.control_state, timeout_dur).await?
+    } else {
+        inner
+            .control_state
+            .settings_snapshot()
+            .await
+            .unwrap_or_default()
+    };
+    validate_peer_settings_for_protocol(&peer_settings, protocol.as_ref())?;
     let (mut request_stream, stream_id) =
         open_session_request_stream(inner, &request, protocol, timeout_dur).await?;
     let (interim, response) = recv_response_with_interim(&mut request_stream, timeout_dur).await?;
     let datagrams = if inner.settings.enable_datagram
-        && inner.peer_settings.enable_datagram
+        && peer_settings.enable_datagram
         && response.status().is_success()
     {
         let Some(dispatch) = inner.datagram_dispatch.as_ref() else {

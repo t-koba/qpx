@@ -59,13 +59,105 @@ async fn session_setup_reports_peer_close_before_settings() -> anyhow::Result<()
         Ok::<_, anyhow::Error>(())
     };
     let setup = async {
-        let result =
-            ClientSession::new(client, connecting.await?, Settings::default(), TEST_TIMEOUT).await;
+        let result = ClientSession::new(
+            client,
+            connecting.await?,
+            Settings {
+                enable_extended_connect: true,
+                ..Settings::default()
+            },
+            TEST_TIMEOUT,
+        )
+        .await;
         let err = result.err().expect("closed peer cannot complete setup");
         assert!(err.to_string().contains("shutting down"), "{err}");
         Ok::<_, anyhow::Error>(())
     };
     timeout(TEST_TIMEOUT, async { tokio::try_join!(peer, setup) }).await??;
+    Ok(())
+}
+
+#[tokio::test]
+async fn ordinary_request_before_settings_extended_connect_waits() -> anyhow::Result<()> {
+    let (client, server) = endpoints()?;
+    let addr = server.local_addr()?;
+    let (ordinary_seen_tx, ordinary_seen_rx) = tokio::sync::oneshot::channel();
+    let (extended_seen_tx, extended_seen_rx) = tokio::sync::oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        let incoming = server
+            .accept()
+            .await
+            .ok_or_else(|| anyhow!("raw peer closed before accepting"))?;
+        let connection = incoming.await?;
+        let (_send, mut recv) = connection.accept_bi().await?;
+        let chunk = recv
+            .read_chunk(1, true)
+            .await?
+            .ok_or_else(|| anyhow!("client closed before sending request headers"))?;
+        let _ = ordinary_seen_tx.send(!chunk.bytes.is_empty());
+        tokio::select! {
+            result = connection.accept_bi() => {
+                if result.is_ok() {
+                    let _ = extended_seen_tx.send(());
+                }
+            }
+            _ = connection.closed() => {}
+        }
+        Ok::<_, anyhow::Error>(())
+    });
+
+    let connection = timeout(TEST_TIMEOUT, client.connect(addr, "localhost")?)
+        .await
+        .map_err(|_| anyhow!("timed out connecting to raw HTTP/3 peer"))??;
+    let session = ClientSession::new(
+        client,
+        connection.clone(),
+        Settings::default(),
+        Duration::from_millis(50),
+    )
+    .await?;
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("https://localhost/early")
+        .body(())?;
+    let _ordinary_stream = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    let ordinary_seen = timeout(TEST_TIMEOUT, ordinary_seen_rx)
+        .await
+        .map_err(|_| anyhow!("ordinary request did not reach peer before SETTINGS"))??;
+    assert!(ordinary_seen, "ordinary request headers were not sent");
+
+    let request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri("https://localhost/tunnel")
+        .body(())?;
+    let connect_task = tokio::spawn(async move {
+        session
+            .open_extended_connect_stream(
+                request,
+                Some(Protocol::Other("test".into())),
+                TEST_TIMEOUT,
+            )
+            .await
+    });
+    assert!(
+        timeout(Duration::from_millis(50), extended_seen_rx)
+            .await
+            .is_err(),
+        "extended CONNECT was sent before peer SETTINGS"
+    );
+    assert!(
+        !connect_task.is_finished(),
+        "extended CONNECT should still be waiting for peer SETTINGS"
+    );
+    connection.close(0x100u32.into(), b"test complete");
+    let result = timeout(TEST_TIMEOUT, connect_task)
+        .await
+        .map_err(|_| anyhow!("extended CONNECT did not observe connection close"))??;
+    assert!(result.is_err(), "closed peer unexpectedly accepted CONNECT");
+    let server_result = timeout(TEST_TIMEOUT, server_task)
+        .await
+        .map_err(|_| anyhow!("raw peer did not observe connection close"))??;
+    server_result?;
     Ok(())
 }
 
