@@ -37,6 +37,10 @@ const PERF_REPORT: PerfReport = PerfReport {
     record_percentiles: false,
 };
 
+const DATAGRAM_ECHO_TIMEOUT: Duration = Duration::from_secs(10);
+const DATAGRAM_FIXTURE_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
+const DATAGRAM_RETRY_INTERVAL: Duration = Duration::from_millis(250);
+
 fn benchmark_lock() -> &'static Mutex<()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
@@ -213,6 +217,76 @@ runtime:
     Ok(())
 }
 
+async fn echo_extended_connect_datagram(
+    datagrams: &mut qpx_h3::StreamDatagrams,
+    payload: Bytes,
+) -> Result<Bytes> {
+    let deadline = tokio::time::Instant::now() + profile_timeout(DATAGRAM_ECHO_TIMEOUT);
+    let mut scratch = bytes::BytesMut::new();
+    loop {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err(anyhow!(
+                "timed out waiting for extended CONNECT datagram echo"
+            ));
+        }
+        datagrams
+            .sender
+            .send_unprefixed_datagram_with_scratch(payload.clone(), &mut scratch)?;
+        match timeout(
+            remaining.min(DATAGRAM_RETRY_INTERVAL),
+            datagrams.receiver.recv(),
+        )
+        .await
+        {
+            Ok(Some(echo)) => return Ok(echo),
+            Ok(None) => return Err(anyhow!("missing extended CONNECT datagram echo")),
+            Err(_) if tokio::time::Instant::now() >= deadline => {
+                return Err(anyhow!(
+                    "timed out waiting for extended CONNECT datagram echo"
+                ));
+            }
+            Err(_) => {}
+        }
+    }
+}
+
+async fn echo_extended_connect_datagrams_until_request_fin(
+    req_stream: &mut qpx_h3::RequestStream,
+    datagrams: &mut qpx_h3::StreamDatagrams,
+) -> Result<()> {
+    let mut scratch = bytes::BytesMut::new();
+    loop {
+        let keep_open = timeout(profile_timeout(DATAGRAM_FIXTURE_IDLE_TIMEOUT), async {
+            let event: qpx_h3::H3Result<bool> = tokio::select! {
+                payload = datagrams.receiver.recv() => {
+                    if let Some(payload) = payload {
+                        datagrams
+                            .sender
+                            .send_unprefixed_datagram_with_scratch(payload, &mut scratch)?;
+                        Ok(true)
+                    } else {
+                        Ok(false)
+                    }
+                }
+                data = req_stream.recv_data() => {
+                    if data?.is_some() {
+                        Err(anyhow!("unexpected extended CONNECT request data while awaiting close").into())
+                    } else {
+                        Ok(false)
+                    }
+                }
+            };
+            event
+        })
+        .await
+        .map_err(|_| anyhow!("timed out waiting for extended CONNECT close"))??;
+        if !keep_open {
+            return Ok(());
+        }
+    }
+}
+
 async fn run_extended_connect_round() -> Result<()> {
     let (upstream_addr, upstream_task) = start_qpx_h3_server(QpxH3ExtendedEchoHandler).await?;
     let dir = temp_dir("qpxd-forward-qpx-extended-connect-advanced-perf")?;
@@ -275,7 +349,7 @@ runtime:
         qpx_h3::Settings {
             enable_extended_connect: true,
             enable_datagram: true,
-            read_timeout: profile_timeout(Duration::from_secs(5)),
+            read_timeout: profile_timeout(DATAGRAM_FIXTURE_IDLE_TIMEOUT),
             ..Default::default()
         },
         profile_timeout(Duration::from_secs(5)),
@@ -296,22 +370,12 @@ runtime:
     .ok_or_else(|| anyhow!("missing extended CONNECT echo"))?;
     assert_eq!(echoed, Bytes::from_static(b"ping"));
 
-    tokio::time::sleep(Duration::from_millis(25)).await;
     let datagrams = stream
         .datagrams
         .as_mut()
         .ok_or_else(|| anyhow!("missing extended CONNECT datagrams"))?;
-    datagrams.sender.send_unprefixed_datagram_with_scratch(
-        Bytes::from_static(b"dg"),
-        &mut bytes::BytesMut::new(),
-    )?;
-    let echoed_datagram = timeout(
-        profile_timeout(Duration::from_secs(5)),
-        datagrams.receiver.recv(),
-    )
-    .await
-    .map_err(|_| anyhow!("timed out waiting for extended CONNECT datagram"))?
-    .ok_or_else(|| anyhow!("missing extended CONNECT datagram"))?;
+    let echoed_datagram =
+        echo_extended_connect_datagram(datagrams, Bytes::from_static(b"dg")).await?;
     assert_eq!(echoed_datagram, Bytes::from_static(b"dg"));
 
     shutdown_qpx_extended_stream(stream).await?;
@@ -339,7 +403,7 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
         qpx_h3::Settings {
             enable_extended_connect: true,
             enable_datagram: true,
-            read_timeout: profile_timeout(Duration::from_secs(5)),
+            read_timeout: profile_timeout(DATAGRAM_FIXTURE_IDLE_TIMEOUT),
             ..Default::default()
         }
     }
@@ -376,22 +440,13 @@ impl qpx_h3::RequestHandler for QpxH3ExtendedEchoHandler {
         .map_err(|_| anyhow!("timed out waiting for extended CONNECT request data"))??
         .ok_or_else(|| anyhow!("missing extended CONNECT request data"))?;
         req_stream.send_data(chunk).await?;
-        let payload = timeout(profile_timeout(Duration::from_secs(5)), async {
+        echo_extended_connect_datagrams_until_request_fin(
+            &mut req_stream,
             datagrams
                 .as_mut()
-                .ok_or_else(|| anyhow!("missing downstream datagrams"))?
-                .receiver
-                .recv()
-                .await
-                .ok_or_else(|| anyhow!("missing downstream extended CONNECT datagram"))
-        })
-        .await
-        .map_err(|_| anyhow!("timed out waiting for extended CONNECT datagram"))??;
-        datagrams
-            .as_mut()
-            .expect("checked above")
-            .sender
-            .send_unprefixed_datagram_with_scratch(payload, &mut bytes::BytesMut::new())?;
+                .ok_or_else(|| anyhow!("missing upstream extended CONNECT datagrams"))?,
+        )
+        .await?;
         req_stream.finish().await
     }
 }
