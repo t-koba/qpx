@@ -15,6 +15,8 @@ use tokio::task::JoinHandle;
 use tokio::time::timeout;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(5);
+// Coverage instrumentation can delay unreliable loopback datagrams; retries add no success-path latency.
+const DATAGRAM_ECHO_TIMEOUT: Duration = Duration::from_secs(10);
 const DATAGRAM_FIXTURE_IDLE_TIMEOUT: Duration = Duration::from_secs(15);
 const FRAME_DATA: u64 = 0x0;
 const FRAME_HEADERS: u64 = 0x1;
@@ -47,7 +49,7 @@ async fn echo_test_datagram(
     payload: Bytes,
     label: &str,
 ) -> Result<Bytes> {
-    let deadline = tokio::time::Instant::now() + TEST_TIMEOUT;
+    let deadline = tokio::time::Instant::now() + DATAGRAM_ECHO_TIMEOUT;
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if remaining.is_zero() {

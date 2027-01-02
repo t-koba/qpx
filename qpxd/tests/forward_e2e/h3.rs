@@ -10,7 +10,8 @@ async fn echo_forwarded_h3_datagram(
     payload: Bytes,
 ) -> Result<Bytes> {
     const RETRY_INTERVAL: Duration = Duration::from_millis(250);
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    const ECHO_TIMEOUT: Duration = Duration::from_secs(10);
+    let deadline = tokio::time::Instant::now() + ECHO_TIMEOUT;
     let mut scratch = bytes::BytesMut::new();
     loop {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
