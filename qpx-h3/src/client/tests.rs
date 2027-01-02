@@ -161,6 +161,117 @@ async fn ordinary_request_before_settings_extended_connect_waits() -> anyhow::Re
     Ok(())
 }
 
+#[tokio::test]
+async fn extended_connect_settings_timeout_preserves_an_existing_request() -> anyhow::Result<()> {
+    let (client, server) = endpoints()?;
+    let addr = server.local_addr()?;
+    let (request_seen_tx, request_seen_rx) = tokio::sync::oneshot::channel();
+    let (release_settings_tx, release_settings_rx) = tokio::sync::oneshot::channel();
+    let server_task = tokio::spawn(async move {
+        let incoming = server
+            .accept()
+            .await
+            .ok_or_else(|| anyhow!("raw peer closed before accepting"))?;
+        let connection = incoming.await?;
+        let mut stream_type = Vec::new();
+        let mut encoder = connection.open_uni().await?;
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_QPACK_ENCODER);
+        encoder.write_all(&stream_type).await?;
+
+        let mut decoder = connection.open_uni().await?;
+        stream_type.clear();
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_QPACK_DECODER);
+        decoder.write_all(&stream_type).await?;
+
+        let mut control = connection.open_uni().await?;
+        stream_type.clear();
+        crate::protocol::push_varint(&mut stream_type, crate::protocol::STREAM_CONTROL);
+        control.write_all(&stream_type).await?;
+
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        recv.read_chunk(1, true)
+            .await?
+            .ok_or_else(|| anyhow!("client closed before sending the request"))?;
+        let _ = request_seen_tx.send(());
+        release_settings_rx
+            .await
+            .map_err(|_| anyhow!("client did not release delayed SETTINGS"))?;
+        write_frame(&mut control, FRAME_SETTINGS, &[]).await?;
+        let head =
+            crate::qpack::encode_response_head(&http::Response::builder().status(200).body(())?);
+        write_frame(&mut send, FRAME_HEADERS, &head).await?;
+        send.finish()?;
+        let _critical_streams = (control, encoder, decoder);
+        Ok::<_, anyhow::Error>(connection.closed().await)
+    });
+
+    let connection = timeout(TEST_TIMEOUT, client.connect(addr, "localhost")?)
+        .await
+        .map_err(|_| anyhow!("timed out connecting to raw HTTP/3 peer"))??;
+    let session = ClientSession::new(
+        client,
+        connection.clone(),
+        Settings::default(),
+        TEST_TIMEOUT,
+    )
+    .await?;
+    let request = http::Request::builder()
+        .method(http::Method::GET)
+        .uri("https://localhost/in-flight")
+        .body(())?;
+    let mut exchange = session.open_request_stream(request, TEST_TIMEOUT).await?;
+    exchange.request_stream.finish().await?;
+    timeout(TEST_TIMEOUT, request_seen_rx)
+        .await
+        .map_err(|_| anyhow!("ordinary request did not reach the raw peer"))??;
+
+    let request = http::Request::builder()
+        .method(http::Method::CONNECT)
+        .uri("https://localhost/tunnel")
+        .body(())?;
+    let result = session
+        .open_extended_connect_stream(
+            request,
+            Some(Protocol::Other("test".into())),
+            Duration::from_millis(50),
+        )
+        .await;
+    let err = match result {
+        Ok(_) => {
+            return Err(anyhow!(
+                "missing peer SETTINGS did not time out extended CONNECT"
+            ));
+        }
+        Err(err) => err,
+    };
+    assert!(
+        err.to_string()
+            .contains("timed out waiting for peer HTTP/3 SETTINGS"),
+        "unexpected CONNECT error: {err}"
+    );
+    assert!(
+        !session.is_closed(),
+        "CONNECT timeout closed the shared session"
+    );
+
+    release_settings_tx
+        .send(())
+        .map_err(|_| anyhow!("raw peer stopped before delayed SETTINGS"))?;
+    let (_, response) = timeout(
+        TEST_TIMEOUT,
+        exchange.request_stream.recv_response_with_interim(),
+    )
+    .await
+    .map_err(|_| anyhow!("ordinary request did not complete after SETTINGS"))??;
+    assert_eq!(response.status(), http::StatusCode::OK);
+    connection.close(0x100u32.into(), b"test complete");
+    let server_result = timeout(TEST_TIMEOUT, server_task)
+        .await
+        .map_err(|_| anyhow!("raw peer did not observe connection close"))??;
+    server_result?;
+    Ok(())
+}
+
 async fn raw_response_session(
     response_frames: Vec<u8>,
 ) -> anyhow::Result<(

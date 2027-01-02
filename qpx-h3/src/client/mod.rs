@@ -222,8 +222,10 @@ impl ClientSessionInner {
             true,
         );
         connection_use.set_abort_handles(&driver, datagram_task.as_ref());
-        if settings.enable_extended_connect {
-            wait_for_peer_settings(&connection, &control_state, timeout_dur).await?;
+        if settings.enable_extended_connect
+            && let Err(err) = wait_for_peer_settings(&connection, &control_state, timeout_dur).await
+        {
+            return fail_client_setup(&connection, err);
         }
         Ok(Self {
             endpoint,
@@ -251,10 +253,9 @@ async fn wait_for_peer_settings(
         biased;
         err = connection.closed() => Err(err.into()),
         settings = control_state.wait_for_settings() => Ok(settings),
-        _ = tokio::time::sleep(timeout_dur) => fail_client_setup(
-            connection,
-            anyhow!("timed out waiting for peer HTTP/3 SETTINGS"),
-        ),
+        _ = tokio::time::sleep(timeout_dur) => {
+            Err(anyhow!("timed out waiting for peer HTTP/3 SETTINGS").into())
+        }
     }
 }
 
