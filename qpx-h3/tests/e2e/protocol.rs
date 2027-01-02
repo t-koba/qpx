@@ -6,6 +6,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::Poll;
 use std::time::Instant;
 
+const SETTING_ENABLE_CONNECT_PROTOCOL: u64 = 0x8;
+const SETTING_H3_DATAGRAM: u64 = 0x33;
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn mismatched_request_authority_is_reset_before_dispatch() -> Result<()> {
     let (seen_tx, mut seen_rx) = oneshot::channel();
@@ -248,6 +251,175 @@ async fn request_uses_initial_peer_settings_before_delayed_settings() -> Result<
         let _control = control;
         std::future::pending::<()>().await;
     });
+
+    server_task.abort();
+    let _ = server_task.await;
+    Ok(())
+}
+
+#[derive(Clone, Default)]
+struct DelayedSettingsDatagramHandler;
+
+impl RequestHandler for DelayedSettingsDatagramHandler {
+    fn settings(&self) -> Settings {
+        Settings {
+            enable_extended_connect: true,
+            enable_datagram: true,
+            read_timeout: DATAGRAM_FIXTURE_IDLE_TIMEOUT,
+            ..Default::default()
+        }
+    }
+
+    async fn handle_request(
+        &self,
+        _request: Request,
+        _conn: ConnectionInfo,
+        _stream: RequestStream,
+    ) -> H3Result<()> {
+        Err(anyhow!("unexpected buffered request").into())
+    }
+
+    async fn handle_connect_stream(
+        &self,
+        _req_head: qpx_core::http_message::Request<()>,
+        mut req_stream: RequestStream,
+        _conn: ConnectionInfo,
+        protocol: Protocol,
+        datagrams: Option<StreamDatagrams>,
+    ) -> H3Result<()> {
+        match protocol {
+            Protocol::Other(name) if name == "websocket" => {}
+            other => return Err(anyhow!("unexpected protocol: {other:?}").into()),
+        }
+        let mut datagrams =
+            datagrams.ok_or_else(|| anyhow!("missing datagram route after delayed SETTINGS"))?;
+        req_stream.send_response_head(&ok_head(false)).await?;
+        echo_datagrams_until_request_fin(
+            &mut req_stream,
+            &mut datagrams,
+            "delayed SETTINGS extended CONNECT",
+        )
+        .await?;
+        req_stream.finish().await
+    }
+}
+
+fn build_dynamic_extended_connect_headers(authority: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_header_prefix(&mut out, 1, 1);
+    // Replace the original two-byte zero/delta prefix with one requiring the
+    // dynamic entry used as a decode-completion barrier.
+    out.extend_from_slice(&build_extended_connect_headers(authority)[2..]);
+    encode_prefixed_int(&mut out, 6, 0b10, 0);
+    out
+}
+
+async fn accept_server_qpack_decoder_stream(
+    connection: &quinn::Connection,
+) -> Result<(quinn::RecvStream, Vec<quinn::RecvStream>)> {
+    let mut held_streams = Vec::new();
+    loop {
+        let mut stream = timeout(TEST_TIMEOUT, connection.accept_uni())
+            .await
+            .map_err(|_| anyhow!("timed out waiting for a server critical stream"))??;
+        let stream_type = loop {
+            let chunk = timeout(TEST_TIMEOUT, stream.read_chunk(1, true))
+                .await
+                .map_err(|_| anyhow!("timed out reading a server critical stream type"))??
+                .ok_or_else(|| anyhow!("server closed a critical stream before its type"))?;
+            if let Some(stream_type) = chunk.bytes.first() {
+                break u64::from(*stream_type);
+            }
+        };
+        if stream_type == STREAM_QPACK_DECODER {
+            return Ok((stream, held_streams));
+        }
+        held_streams.push(stream);
+    }
+}
+
+async fn wait_for_qpack_section_ack(decoder: &mut quinn::RecvStream) -> Result<()> {
+    loop {
+        let instruction = loop {
+            let chunk = timeout(TEST_TIMEOUT, decoder.read_chunk(1, true))
+                .await
+                .map_err(|_| anyhow!("timed out waiting for QPACK section acknowledgement"))??
+                .ok_or_else(|| {
+                    anyhow!("server closed QPACK decoder stream before acknowledgement")
+                })?;
+            if let Some(instruction) = chunk.bytes.first() {
+                break *instruction;
+            }
+        };
+        if instruction == 0x80 {
+            return Ok(());
+        }
+        if instruction & 0x80 != 0 {
+            return Err(anyhow!(
+                "unexpected QPACK section acknowledgement: {instruction:#x}"
+            ));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn extended_connect_waits_for_delayed_settings_before_datagram_admission() -> Result<()> {
+    let (addr, client_config, server_task) = start_server(DelayedSettingsDatagramHandler).await?;
+    let (_client_endpoint, connection) = connect_client(addr, client_config).await?;
+
+    // Keep the client's control stream open but withhold SETTINGS. Dynamic
+    // QPACK gives us a protocol-level acknowledgement that the server decoded
+    // the extended CONNECT HEADERS before we release those settings.
+    let mut control = connection.open_uni().await?;
+    control.write_all(&[0]).await?;
+    let mut encoder = connection.open_uni().await?;
+    encoder.write_all(&[STREAM_QPACK_ENCODER as u8]).await?;
+    encoder
+        .write_all(&build_dynamic_encoder_instructions("dynamic-value"))
+        .await?;
+    let mut client_decoder = connection.open_uni().await?;
+    client_decoder
+        .write_all(&[STREAM_QPACK_DECODER as u8])
+        .await?;
+
+    let (mut send, mut recv) = connection.open_bi().await?;
+    let stream_id: u64 = send.id().into();
+    let headers = build_dynamic_extended_connect_headers(&format!("localhost:{}", addr.port()));
+    write_frame_raw(&mut send, FRAME_HEADERS, &headers).await?;
+
+    let (mut server_decoder, _held_server_streams) =
+        accept_server_qpack_decoder_stream(&connection).await?;
+    wait_for_qpack_section_ack(&mut server_decoder).await?;
+
+    let mut settings = Vec::new();
+    push_varint(&mut settings, SETTING_ENABLE_CONNECT_PROTOCOL);
+    push_varint(&mut settings, 1);
+    push_varint(&mut settings, SETTING_H3_DATAGRAM);
+    push_varint(&mut settings, 1);
+    write_frame_raw(&mut control, FRAME_SETTINGS, &settings).await?;
+
+    let (frame_type, _) =
+        read_frame_raw(&mut recv, "extended CONNECT response after SETTINGS").await?;
+    assert_eq!(frame_type, FRAME_HEADERS);
+
+    let payload = b"datagram-after-settings";
+    let mut datagram = Vec::new();
+    push_varint(&mut datagram, stream_id / 4);
+    datagram.extend_from_slice(payload);
+    connection.send_datagram(Bytes::from(datagram))?;
+    let echoed = timeout(TEST_TIMEOUT, connection.read_datagram())
+        .await
+        .map_err(|_| anyhow!("timed out waiting for delayed-SETTINGS datagram echo"))??;
+    let (context, prefix_len) = read_varint(echoed.as_ref())?;
+    assert_eq!(context, stream_id / 4);
+    assert_eq!(&echoed[prefix_len..], payload);
+
+    send.finish()?;
+    assert!(
+        timeout(TEST_TIMEOUT, recv.read_chunk(1, true))
+            .await??
+            .is_none()
+    );
 
     server_task.abort();
     let _ = server_task.await;
