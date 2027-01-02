@@ -242,16 +242,11 @@ pub(super) async fn decode_request_for_admission(
         .register_server_request(stream_id, parse_priority_fields(decoded.request.headers()));
     decoded.request.extensions_mut().insert(priority);
 
-    // RFC 9114 §7.2.4.2 defines initial values so ordinary requests need not
-    // wait for the peer's SETTINGS stream. Datagram CONNECT additionally
-    // needs the peer's explicit H3_DATAGRAM capability before admission.
-    let needs_peer_datagram = decoded.request.method() == http::Method::CONNECT
-        && decoded.protocol.as_deref().is_some_and(|protocol| {
-            matches!(
-                parse_protocol(protocol),
-                Protocol::ConnectUdp | Protocol::ConnectIp
-            )
-        });
+    // Ordinary requests need not wait for peer SETTINGS. Any extended CONNECT
+    // may use HTTP datagrams, so wait before deciding whether to register a
+    // datagram route for its request stream.
+    let needs_peer_datagram =
+        decoded.request.method() == http::Method::CONNECT && decoded.protocol.is_some();
     let peer_settings = match ctx.control.settings_snapshot().await {
         Some(settings) => Some(settings),
         None if needs_peer_datagram => Some(
